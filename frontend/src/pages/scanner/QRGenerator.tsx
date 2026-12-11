@@ -5,7 +5,11 @@ import { QRCodeCanvas } from "qrcode.react";
 
 import { ArrowLeft, Send, QrCode, Loader2, CheckCircle2 } from "lucide-react";
 
-import { getIncubator, type Incubator } from "../../services/incubators";
+import {
+  getIncubator,
+  sendIncubatorQr,
+  type Incubator,
+} from "../../services/incubators";
 
 export default function QRGenerator() {
   const navigate = useNavigate();
@@ -82,28 +86,9 @@ export default function QRGenerator() {
     try {
       const tg = window.Telegram?.WebApp;
 
-      const initData = tg?.initData;
-
-      if (!initData) {
-        throw new Error("Відкрийте застосунок через Telegram");
-      }
-
-      const response = await fetch(`/api/v1/incubators/${device.id}/send-qr`, {
-        method: "POST",
-        headers: {
-          "X-Telegram-Init-Data": initData,
-        },
-      });
-
-      if (!response.ok) {
-        const data = await response.json().catch(() => null);
-
-        throw new Error(
-          typeof data?.detail === "string"
-            ? data.detail
-            : `Помилка надсилання (${response.status})`,
-        );
-      }
+      // Через спільний клієнт API: правильна адреса бекенду
+      // (раніше тут був відносний /api, що працював лише з vite proxy)
+      await sendIncubatorQr(device.id);
 
       setSent(true);
 

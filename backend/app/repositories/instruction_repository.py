@@ -7,8 +7,8 @@ from database.models.incubator import Instruction
 class InstructionRepository:
     async def get_all_instructions(
         self,
-        session = AsyncSession,
-        company_id = int,
+        session: AsyncSession,
+        company_id: int,
     ) -> list[Instruction]:
         result= await session.execute(select(Instruction).where(Instruction.company_id == company_id))
         instructions = list(result.scalars().all())

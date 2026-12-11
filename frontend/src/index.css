@@ -1,17 +1,16 @@
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap");
 
 :root {
   /* Основні кольори */
-  --text: #64748b;
-  --text-h: #0f172a;
-  --bg: #f7f9fc;
+  --text: #5f5b53;
+  --text-h: #1b1a17;
+  --bg: #f5f2ec;
   --surface: #ffffff;
   --surface-secondary: #f1f5f9;
   --border: #e8edf4;
 
   /* Акцент */
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
+  --accent: #1e5b45;
+  --accent-hover: #143f30;
   --accent-bg: #eff6ff;
   --accent-border: #bfdbfe;
 
@@ -38,7 +37,7 @@
   --radius-xl: 22px;
 
   --sans: "Inter", system-ui, sans-serif;
-  --heading: var(--sans);
+  --heading: "Manrope", "Inter", system-ui, sans-serif;
   --mono: ui-monospace, Consolas, monospace;
 
   font-family: var(--sans);
@@ -158,7 +157,7 @@ textarea {
 
 input::placeholder,
 textarea::placeholder {
-  color: #94a3b8;
+  color: #8f897e;
 }
 
 /* Код */

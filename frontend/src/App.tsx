@@ -1,12 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
 
-import { BrowserRouter, Routes, Route, useNavigate } from "react-router-dom";
-
-import BottomNav from "./components/BottonNav";
+import BottomNav from "./components/BottomNav";
 import Home from "./pages/home/Home";
+import Profile from "./pages/profile/Profile";
 import IncubatorControl from "./pages/incubating/IncubatorControl";
 import IncubatorDetails from "./pages/incubating/IncubatorDetails";
-import AddIncubator from "./pages/incubating/AddIncubator";
 import StartIncubation from "./pages/incubating/StartIncubation";
 import Scanner from "./pages/scanner/Scanner";
 import ScanResult from "./pages/scanner/ScannerResult";
@@ -53,9 +52,26 @@ declare global {
   }
 }
 
-function AppContent() {
-  const navigate = useNavigate();
+function FullScreen({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-ground p-6 text-center text-ink">
+      {children}
+    </div>
+  );
+}
 
+/** Нова сторінка відкривається з початку, а не з прокрутки попередньої. */
+function ScrollToTop() {
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [pathname]);
+
+  return null;
+}
+
+function AppContent() {
   const [auth, setAuth] = useState<AuthResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -75,25 +91,14 @@ function AppContent() {
 
     async function authenticate() {
       try {
-        console.log("Початок Telegram-авторизації");
-
         const data = await authTelegram(tg!.initData);
 
         if (cancelled) return;
 
         setAuth(data);
         setAuthError(null);
-
-        console.group("Smart Farm — Авторизація");
-        console.log("Employee ID:", data.employee_id);
-        console.log("Company ID:", data.company_id);
-        console.log("Bot ID:", data.bot_id);
-        console.log("Role:", data.role);
-        console.groupEnd();
       } catch (error) {
         if (cancelled) return;
-
-        console.error("Помилка авторизації:", error);
 
         setAuthError(
           error instanceof Error ? error.message : "Не вдалося авторизуватися",
@@ -112,81 +117,50 @@ function AppContent() {
     };
   }, []);
 
-  const handleScanQR = () => {
-    navigate("/scanner");
-  };
-
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
-        <p>Авторизація через Telegram...</p>
-      </div>
+      <FullScreen>
+        <span className="h-6 w-6 animate-spin rounded-full border-2 border-leaf border-t-transparent" />
+        <p className="m-0 text-sm text-muted">Авторизація через Telegram…</p>
+      </FullScreen>
     );
   }
 
   if (authError || !auth) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3 p-6 text-center">
-        <h1 className="text-xl font-semibold">Помилка авторизації</h1>
-
-        <p className="text-sm text-red-600 break-words">
+      <FullScreen>
+        <h1 className="m-0 font-display text-xl font-extrabold">
+          Немає доступу
+        </h1>
+        <p className="m-0 max-w-xs break-words text-sm text-muted">
           {authError ?? "Доступ не підтверджено"}
         </p>
-      </div>
+      </FullScreen>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#f7f9fb] text-[#191c1e] pb-24">
-      {/* Верхня шапка */}
-      <header className="sticky top-0 z-40 bg-[#f7f9fb]/90 backdrop-blur px-4 h-14 flex items-center justify-between border-b border-[#eef0f3]">
-        <h1 className="text-xl font-semibold">Smart App</h1>
-
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={handleScanQR}
-            className="w-10 h-10 flex items-center justify-center rounded-full text-[#434655] active:bg-black/5"
-          >
-            <span className="material-symbols-outlined text-[24px]">
-              qr_code_scanner
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className="w-10 h-10 flex items-center justify-center rounded-full text-[#434655]"
-          >
-            <span className="material-symbols-outlined text-[24px]">
-              notifications
-            </span>
-          </button>
-
-          <div className="w-8 h-8 rounded-full bg-[#0037b0] flex items-center justify-center">
-            <span className="material-symbols-outlined text-white text-[18px]">
-              person
-            </span>
-          </div>
-        </div>
-      </header>
-
-      <main className="px-4 pt-4">
+    <div className="min-h-screen bg-ground pb-24 text-ink">
+      <ScrollToTop />
+      <main className="mx-auto max-w-2xl px-5 pt-5">
         <Routes>
           <Route path="/" element={<Home />} />
 
           <Route path="/incubator" element={<IncubatorControl />} />
 
-          <Route path="/incubator/new" element={<AddIncubator />} />
-
           <Route path="/incubator/:id" element={<IncubatorDetails />} />
 
           <Route path="/incubator/:id/start" element={<StartIncubation />} />
+
+          <Route path="/start" element={<StartIncubation />} />
+
+          <Route path="/incubator/:id/qr" element={<QRGenerator />} />
 
           <Route path="/scanner" element={<Scanner />} />
 
           <Route path="/scan" element={<ScanResult />} />
 
-          <Route path="/incubator/:id/qr" element={<QRGenerator />} />
+          <Route path="/profile" element={<Profile auth={auth} />} />
         </Routes>
       </main>
 

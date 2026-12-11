@@ -11,7 +11,6 @@ from aiogram.exceptions import (
     TelegramAPIError,
     TelegramForbiddenError,
 )
-from core import app_state
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +25,13 @@ from repositories.telegram_bot_repository import (
     TelegramBotRepository,
 )
 
-from schemas.incubator import IncubatorResponse
+from repositories.instruction_repository import InstructionRepository
+from schemas.incubator import IncubatorResponse, StartIncubationRequest
+from services.incubator.incubation_plan import build_plan
+from services.incubator.start_service import (
+    StartIncubationError,
+    start_incubation,
+)
 
 
 router = APIRouter(
@@ -36,6 +41,25 @@ router = APIRouter(
 
 repository = IncubatorRepository()
 bot_repository = TelegramBotRepository()
+instruction_repository = InstructionRepository()
+
+
+# ==========================================
+# ДОПОМІЖНЕ: ІНКУБАТОР + ПЛАН
+# ==========================================
+
+def _to_response(incubator, instruction, parameters: dict) -> dict:
+    plan = build_plan(
+        incubator,
+        instruction.script if instruction is not None else None,
+    )
+
+    return {
+        **IncubatorResponse.model_validate(incubator).model_dump(),
+        "instruction_title": instruction.title if instruction else None,
+        "parameters": parameters or {},
+        **plan,
+    }
 
 
 # ==========================================
@@ -52,7 +76,27 @@ async def get_incubators(
         company_id=employee.company_id,
     )
 
-    return incubators
+    # Три запити на всю компанію, а не по кілька на кожен інкубатор
+    instructions = {
+        item.id: item
+        for item in await instruction_repository.get_all_instructions(
+            session=session,
+            company_id=employee.company_id,
+        )
+    }
+    parameters = await repository.get_parameters_for_company(
+        session=session,
+        company_id=employee.company_id,
+    )
+
+    return [
+        _to_response(
+            incubator,
+            instructions.get(incubator.instruction_id),
+            parameters.get(incubator.id, {}),
+        )
+        for incubator in incubators
+    ]
 
 
 # ==========================================
@@ -86,27 +130,46 @@ async def get_incubator(
         incubator_id=incubator_id,
     )
 
-    incubation = await app_state.incubator_service.get_incubation_progress(
-        company_id=employee.company_id,
-        incubator_id=incubator_id,
-    )
-    instruction_title = None
-
+    instruction = None
     if incubator.instruction_id is not None:
-        instruction = await app_state.incubator_service.instruction_repository.get_instruction_by_id(
+        instruction = await instruction_repository.get_instruction_by_id(
             session=session,
             id=incubator.instruction_id,
         )
 
-        if instruction is not None:
-            instruction_title = instruction.title
+    return _to_response(incubator, instruction, parameters or {})
 
-    return {
-        **IncubatorResponse.model_validate(incubator).model_dump(),
-        "instruction_title": instruction_title,
-        "parameters": parameters or {},
-        **(incubation or {}),
-    }
+
+# ==========================================
+# ЗАПУСК ІНКУБАЦІЇ
+# ==========================================
+
+@router.post(
+    "/{incubator_id}/start",
+    response_model=IncubatorResponse,
+)
+async def start_incubator(
+    incubator_id: int,
+    payload: StartIncubationRequest,
+    employee: Employee = Depends(get_current_employee),
+    session: AsyncSession = Depends(get_session),
+):
+    try:
+        await start_incubation(
+            session=session,
+            employee=employee,
+            incubator_id=incubator_id,
+            eggs_amount=payload.eggs_amount,
+            instruction_id=payload.instruction_id,
+        )
+    except StartIncubationError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.detail)
+
+    return await get_incubator(
+        incubator_id=incubator_id,
+        employee=employee,
+        session=session,
+    )
 
 
 # ==========================================

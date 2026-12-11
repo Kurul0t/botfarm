@@ -130,6 +130,18 @@ class IncubatorRepository:
         return result.scalar_one_or_none() or {}
     
     
+    async def get_parameters_for_company(
+        self,
+        session: AsyncSession,
+        company_id: int,
+    ) -> dict[int, dict]:
+        result = await session.execute(
+            select(IncubationState.incubator_id, IncubationState.parameters)
+            .join(Incubator, IncubationState.incubator_id == Incubator.id)
+            .where(Incubator.company_id == company_id)
+        )
+        return {row[0]: row[1] or {} for row in result.all()}
+
     async def get_parameters_by_id(
         self,
         session: AsyncSession,

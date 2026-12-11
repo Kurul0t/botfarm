@@ -1,8 +1,4 @@
-const API_URL = import.meta.env.VITE_API_URL?.replace(/\/+$/, "");
-
-if (!API_URL) {
-  throw new Error("VITE_API_URL не налаштовано");
-}
+import { apiFetch } from "./api";
 
 /* ==================================================
    TYPES
@@ -25,6 +21,15 @@ export interface IncubationParameters {
   ventilation_duration?: number | null;
 }
 
+export interface PlanStep {
+  day: number;
+  message: string;
+  parameters: IncubationParameters;
+  finish: boolean;
+  /** Коли надійде нагадування (ISO, 06:00 за Києвом). */
+  at: string | null;
+}
+
 export interface Incubator {
   id: number;
   device_code: string;
@@ -38,123 +43,80 @@ export interface Incubator {
   activated_at: string | null;
   state: IncubatorState;
   instruction_id: number | null;
+  instruction_title: string | null;
 
-  // Задані показники (для сумісності)
-  target_temperature?: number | null;
-  target_humidity?: number | null;
+  /** Поточні рекомендовані параметри */
+  parameters: IncubationParameters;
 
-  // Фактичні показники
-  actual_temperature?: number | null;
-  actual_humidity?: number | null;
-
-  // Поточні рекомендовані параметри
-  parameters?: IncubationParameters | null;
-
-  // Прогрес інкубації
+  /** Прогрес інкубації */
   duration_days: number | null;
   current_day: number | null;
   days_remaining: number | null;
   estimated_end_at: string | null;
   progress: number | null;
-  instruction_title: string | null;
+
+  /** План: день запуску = 0, як у нагадуваннях бота */
+  instruction_day: number | null;
+  steps: PlanStep[];
+  today_steps: PlanStep[];
+  next_step: PlanStep | null;
 }
 
-export interface IncubationParametersResponse {
-  parameters: IncubationParameters;
-}
-
-/* ==================================================
-   TELEGRAM AUTH
-================================================== */
-
-function getTelegramInitData(): string {
-  const initData = window.Telegram?.WebApp?.initData;
-
-  if (!initData) {
-    throw new Error("Відкрийте застосунок через Telegram");
-  }
-
-  return initData;
-}
-
-function telegramHeaders(): HeadersInit {
-  return {
-    "X-Telegram-Init-Data": getTelegramInitData(),
-  };
+export interface Instruction {
+  id: number;
+  title: string;
+  duration_days: number | null;
+  steps_count: number;
+  start_parameters: IncubationParameters;
+  valid: boolean;
 }
 
 /* ==================================================
-   GET ALL INCUBATORS
+   REQUESTS
 ================================================== */
 
-export async function getIncubators(): Promise<Incubator[]> {
-  const response = await fetch(`${API_URL}/api/v1/incubators/`, {
-    method: "GET",
-    headers: telegramHeaders(),
-  });
-
-  if (!response.ok) {
-    const error = await response.text();
-
-    throw new Error(
-      `Не вдалося отримати інкубатори (${response.status}): ${error}`,
-    );
-  }
-
-  return response.json();
-}
-
-/* ==================================================
-   GET INCUBATOR BY ID
-================================================== */
-
-export async function getIncubator(id: number): Promise<Incubator> {
-  const response = await fetch(`${API_URL}/api/v1/incubators/${id}`, {
-    method: "GET",
-    headers: telegramHeaders(),
-  });
-
-  if (response.status === 404) {
-    throw new Error("Інкубатор не знайдено");
-  }
-
-  if (!response.ok) {
-    const error = await response.text();
-
-    throw new Error(`Помилка API (${response.status}): ${error}`);
-  }
-
-  return response.json();
-}
-
-/* ==================================================
-   GET CURRENT INCUBATION PARAMETERS
-================================================== */
-
-export async function getIncubatorParameters(
-  id: number,
-): Promise<IncubationParameters> {
-  const response = await fetch(
-    `${API_URL}/api/v1/incubators/${id}/parameters`,
-    {
-      method: "GET",
-      headers: telegramHeaders(),
-    },
+export function getIncubators(): Promise<Incubator[]> {
+  return apiFetch<Incubator[]>(
+    "/incubators/",
+    {},
+    "Не вдалося отримати інкубатори",
   );
+}
 
-  if (response.status === 404) {
-    throw new Error("Інкубатор не знайдено");
-  }
+export function getIncubator(id: number): Promise<Incubator> {
+  return apiFetch<Incubator>(`/incubators/${id}`, {}, "Помилка API");
+}
 
-  if (!response.ok) {
-    const error = await response.text();
+export function getInstructions(): Promise<Instruction[]> {
+  return apiFetch<Instruction[]>(
+    "/instructions/",
+    {},
+    "Не вдалося отримати інструкції",
+  );
+}
 
-    throw new Error(
-      `Помилка отримання параметрів (${response.status}): ${error}`,
-    );
-  }
+export function startIncubation(
+  incubatorId: number,
+  eggsAmount: number,
+  instructionId: number,
+): Promise<Incubator> {
+  return apiFetch<Incubator>(
+    `/incubators/${incubatorId}/start`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        eggs_amount: eggsAmount,
+        instruction_id: instructionId,
+      }),
+    },
+    "Не вдалося запустити інкубацію",
+  );
+}
 
-  const data: IncubationParametersResponse = await response.json();
-
-  return data.parameters;
+export function sendIncubatorQr(id: number): Promise<{ message: string }> {
+  return apiFetch<{ message: string }>(
+    `/incubators/${id}/send-qr`,
+    { method: "POST" },
+    "Помилка надсилання",
+  );
 }

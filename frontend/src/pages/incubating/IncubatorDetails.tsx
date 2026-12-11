@@ -1,493 +1,306 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { useNavigate, useParams } from "react-router-dom";
-import {
-  ArrowLeft,
-  Egg,
-  Thermometer,
-  Droplets,
-  Play,
-  Trash2,
-  CheckCircle2,
-  AlertCircle,
-  X,
-  QrCode,
-  RefreshCw,
-  Wind,
-  Clock3,
-} from "lucide-react";
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { Check, Clock3, QrCode, Send } from "lucide-react";
+
 import {
   getIncubator,
-  getIncubatorParameters,
+  sendIncubatorQr,
   type Incubator,
-  type IncubationParameters,
+  type PlanStep,
 } from "../../services/incubators";
+import { showMessage } from "../../services/api";
+import {
+  BackButton,
+  ErrorBlock,
+  IncubatorBadge,
+  LoadingBlock,
+  SectionTitle,
+} from "../../components/ui";
+import {
+  eggsLabel,
+  fullDate,
+  humidityLabel,
+  parametersSummary,
+  temperatureLabel,
+  whenLabel,
+} from "../../lib/format";
 
-type MetricCardProps = {
-  title: string;
-  icon: ReactNode;
-  target: number | null;
-  targetLabel?: string;
-  actual: number | null;
-  unit: string;
-  precision?: number;
-  acceptableRange?: { min: number; max: number } | null;
-};
+/* ==================================================
+   ПРОГРЕС-КІЛЬЦЕ
+================================================== */
 
-function formatMetric(
-  value: number | null,
-  unit: string,
-  precision: number,
-): string {
-  return value !== null && Number.isFinite(value)
-    ? `${value.toFixed(precision)}${unit}`
-    : "—";
-}
-
-function MetricCard({
-  title,
-  icon,
-  target,
-  targetLabel,
-  actual,
-  unit,
-  precision = 1,
-  acceptableRange,
-}: MetricCardProps) {
-  const hasActual = actual !== null && Number.isFinite(actual);
-  const hasTarget = target !== null && Number.isFinite(target);
-  const difference = hasTarget && hasActual ? actual - target : null;
-  const inRange =
-    acceptableRange && hasActual
-      ? actual >= acceptableRange.min && actual <= acceptableRange.max
-      : null;
-  const isEqual = difference !== null && Math.abs(difference) < 0.000001;
+function DayRing({ incubator }: { incubator: Incubator }) {
+  const progress = Math.min(100, Math.max(0, incubator.progress ?? 0));
 
   return (
-    <div className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-      <div className="mb-5 flex items-center gap-2">
-        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-          {icon}
+    <div
+      className="flex h-28 w-28 shrink-0 items-center justify-center rounded-full"
+      style={{
+        background: `conic-gradient(#1E5B45 0 ${progress}%, #EAE5DB ${progress}% 100%)`,
+      }}
+      role="img"
+      aria-label={`Прогрес ${Math.round(progress)}%`}
+    >
+      <div className="flex h-[88px] w-[88px] flex-col items-center justify-center rounded-full bg-white">
+        <span className="font-display text-[28px] font-extrabold leading-none">
+          {incubator.instruction_day ?? 0}
+        </span>
+        <span className="text-xs text-muted">
+          {incubator.duration_days ? `з ${incubator.duration_days} днів` : "день"}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/* ==================================================
+   ПАРАМЕТРИ
+================================================== */
+
+function ParametersGrid({ incubator }: { incubator: Incubator }) {
+  const params = incubator.parameters ?? {};
+
+  const items: [string, string][] = [];
+  const temperature = temperatureLabel(params);
+  const humidity = humidityLabel(params);
+
+  if (temperature) items.push(["Температура", temperature]);
+  if (humidity) items.push(["Вологість", humidity]);
+  if (params.turning_interval != null) {
+    items.push(["Перевертання", `кожні ${params.turning_interval} год`]);
+  }
+  if (params.ventilation_count != null) {
+    items.push([
+      "Провітрювання",
+      params.ventilation_duration != null
+        ? `${params.ventilation_count} × ${params.ventilation_duration} хв`
+        : `${params.ventilation_count} р/день`,
+    ]);
+  }
+
+  if (!items.length) {
+    return (
+      <p className="m-0 rounded-[18px] bg-white p-4 text-sm text-muted">
+        Параметри з'являться після першого нагадування з інструкції.
+      </p>
+    );
+  }
+
+  return (
+    <div className="grid grid-cols-2 gap-2.5">
+      {items.map(([label, value]) => (
+        <div key={label} className="rounded-[18px] bg-white p-3.5">
+          <div className="text-xs text-muted">{label}</div>
+          <div className="mt-1.5 font-display text-[22px] font-extrabold leading-tight">
+            {value}
+          </div>
         </div>
-        <h3 className="text-sm font-semibold text-slate-800">{title}</h3>
-      </div>
-      <p className="text-xs font-medium text-slate-500">Задане значення</p>
-      <div className="mt-2 text-2xl font-bold text-slate-900">
-        {targetLabel ?? formatMetric(target, unit, precision)}
-      </div>
-      <div className="my-4 border-t border-slate-100" />
-      <p className="text-xs font-medium text-slate-500">Фактичне значення</p>
-      <div className="mt-2 text-2xl font-bold text-blue-600">
-        {formatMetric(actual, unit, precision)}
-      </div>
-      <div className="mt-4 min-h-5">
-        {inRange !== null ? (
-          <div
-            className={`flex items-center gap-1 text-xs font-medium ${inRange ? "text-emerald-600" : "text-amber-600"}`}
-          >
-            {inRange ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
-            <span>
-              {inRange
-                ? "У межах заданого діапазону"
-                : "Поза заданим діапазоном"}
-            </span>
-          </div>
-        ) : difference !== null ? (
-          <div
-            className={`flex items-center gap-1 text-xs font-medium ${isEqual ? "text-emerald-600" : "text-amber-600"}`}
-          >
-            {isEqual ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
-            <span>
-              {isEqual
-                ? "Значення збігаються"
-                : `Відхилення: ${difference > 0 ? "+" : ""}${difference.toFixed(precision)}${unit}`}
-            </span>
-          </div>
-        ) : (
-          <p className="text-xs text-slate-400">Немає даних для порівняння</p>
-        )}
-      </div>
+      ))}
     </div>
   );
 }
 
-type ParameterCardProps = {
-  icon: ReactNode;
-  label: string;
-  value: string;
-};
+/* ==================================================
+   ПЛАН
+================================================== */
 
-function ParameterCard({ icon, label, value }: ParameterCardProps) {
+function isDone(step: PlanStep) {
+  // День 0 надсилається одразу під час запуску
+  return step.day === 0 || (step.at != null && new Date(step.at) <= new Date());
+}
+
+function Plan({ steps }: { steps: PlanStep[] }) {
+  const nextIndex = steps.findIndex((step) => !isDone(step));
+
   return (
-    <div className="rounded-xl border border-slate-100 bg-white p-4 shadow-sm">
-      <div className="mb-3 flex items-center gap-2 text-blue-600">
-        {icon}
-        <span className="text-xs font-medium text-slate-500">{label}</span>
-      </div>
-      <p className="text-base font-semibold text-slate-900">{value}</p>
-    </div>
+    <ol className="m-0 list-none rounded-[22px] bg-white px-4 py-1.5">
+      {steps.map((step, index) => {
+        const done = isDone(step);
+        const next = index === nextIndex;
+        const summary = parametersSummary(step.parameters);
+
+        return (
+          <li
+            key={`${step.day}-${index}`}
+            className={`flex gap-3 py-3 ${index ? "border-t border-line" : ""}`}
+          >
+            {done ? (
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-leaf text-white">
+                <Check size={14} strokeWidth={3} aria-hidden="true" />
+              </span>
+            ) : (
+              <span
+                className={`h-6 w-6 shrink-0 rounded-full bg-white ${
+                  next ? "border-[3px] border-yolk" : "border-2 border-stroke"
+                }`}
+              />
+            )}
+            <span className={`text-sm ${done || next ? "text-ink" : "text-muted"}`}>
+              <b className="text-ink">День {step.day}</b>
+              {" · "}
+              {step.message}
+              {summary && <span className="text-muted"> ({summary})</span>}
+              {step.finish && <span className="text-yolk-ink"> · завершення</span>}
+              {next && <span className="text-yolk-ink"> — наступний</span>}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
+
+/* ==================================================
+   СТОРІНКА
+================================================== */
 
 export default function IncubatorDetails() {
   const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
+  const incubatorId = Number(id);
+  const [sending, setSending] = useState(false);
 
-  const [device, setDevice] = useState<Incubator | null>(null);
-  const [parameters, setParameters] = useState<IncubationParameters>({});
-  const [loading, setLoading] = useState(true);
-  const [parametersLoading, setParametersLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [parametersError, setParametersError] = useState<string | null>(null);
-  const [message, setMessage] = useState("");
+  const { data: incubator, isLoading, error, refetch } = useQuery({
+    queryKey: ["incubator", incubatorId],
+    queryFn: () => getIncubator(incubatorId),
+    enabled: Number.isInteger(incubatorId) && incubatorId > 0,
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    const incubatorId = Number(id);
+  async function sendQr() {
+    if (!incubator || sending) return;
 
-    setDevice(null);
-    setParameters({});
-    setError(null);
-    setParametersError(null);
-    setLoading(true);
-    setParametersLoading(true);
-
-    if (!Number.isSafeInteger(incubatorId) || incubatorId <= 0) {
-      setError("Некоректний ID інкубатора");
-      setLoading(false);
-      setParametersLoading(false);
-      return;
+    setSending(true);
+    try {
+      await sendIncubatorQr(incubator.id);
+      showMessage("QR-етикетку надіслано в чат із ботом.");
+    } catch (err) {
+      showMessage(err instanceof Error ? err.message : "Не вдалося надіслати QR-код");
+    } finally {
+      setSending(false);
     }
+  }
 
-    async function load() {
-      try {
-        const result = await getIncubator(incubatorId);
-        if (cancelled) return;
-        setDevice(result);
-        setLoading(false);
-      } catch (err) {
-        if (cancelled) return;
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Не вдалося завантажити інкубатор",
-        );
-        setLoading(false);
-        setParametersLoading(false);
-        return;
-      }
+  if (isLoading) return <LoadingBlock text="Завантаження інкубатора…" />;
 
-      try {
-        const result = await getIncubatorParameters(incubatorId);
-        if (!cancelled) setParameters(result);
-      } catch (err) {
-        if (!cancelled) {
-          setParametersError(
-            err instanceof Error
-              ? err.message
-              : "Не вдалося отримати параметри",
-          );
-        }
-      } finally {
-        if (!cancelled) setParametersLoading(false);
-      }
-    }
-
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [id]);
-
-  if (loading) {
+  if (error || !incubator) {
     return (
-      <div className="mx-auto max-w-2xl py-12 text-center text-sm text-slate-500">
-        Завантаження інкубатора...
+      <div className="flex flex-col gap-4">
+        <BackButton to="/incubator" label="Назад до інкубаторів" />
+        <ErrorBlock
+          message={error instanceof Error ? error.message : "Інкубатор не знайдено"}
+          onRetry={() => void refetch()}
+        />
       </div>
     );
   }
 
-  if (error || !device) {
-    return (
-      <div className="mx-auto max-w-2xl p-4">
-        <h1 className="text-xl font-bold text-slate-900">
-          {error ?? "Інкубатор не знайдено"}
-        </h1>
-        <button
-          type="button"
-          onClick={() => navigate("/incubator")}
-          className="mt-4 text-blue-600"
-        >
-          Повернутися до списку
-        </button>
-      </div>
-    );
-  }
-
-  const isIncubating = device.state === "incubating";
-  const isAvailable = device.state === "available";
-  const isBroken = device.state === "broken";
-  const deviceType =
-    device.device_type === "automatic"
-      ? "Автоматичний"
-      : device.device_type === "manual"
-        ? "Ручний"
-        : "Не вказано";
-
-  const temperature = parameters.temperature ?? null;
-  const humidity = parameters.humidity;
-  const hasHumidityRange = humidity?.min != null && humidity?.max != null;
-  const humidityRange = hasHumidityRange
-    ? { min: humidity.min!, max: humidity.max! }
-    : null;
-  const humidityLabel = humidityRange
-    ? `${humidityRange.min}–${humidityRange.max}%`
-    : "—";
+  const incubating = incubator.state === "incubating";
+  const next = incubator.next_step;
 
   return (
-    <div className="mx-auto max-w-2xl pb-8 text-slate-900">
-      <button
-        type="button"
-        onClick={() => navigate("/incubator")}
-        className="mb-5 flex items-center gap-2 text-sm text-slate-500"
-      >
-        <ArrowLeft size={18} /> Усі інкубатори
-      </button>
-
-      <div className="mb-5">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-blue-600">
-          Smart Farm / Інкубація
-        </p>
-        <h1 className="mt-1 text-2xl font-bold">Інкубатор №{device.number}</h1>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
-            {deviceType}
-          </span>
-          <span className="rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-600">
-            ID: {device.id}
-          </span>
-          {device.capacity != null && (
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-600">
-              Місткість: {device.capacity}
-            </span>
-          )}
-        </div>
+    <div className="pb-6">
+      <div className="flex items-center justify-between">
+        <BackButton to="/incubator" label="Назад до інкубаторів" />
+        <IncubatorBadge incubator={incubator} />
       </div>
 
-      {message && (
-        <div
-          role="status"
-          className="mb-4 flex items-center justify-between gap-2 rounded-xl bg-blue-50 p-3 text-sm text-blue-900"
-        >
-          <span>{message}</span>
-          <button
-            type="button"
-            aria-label="Закрити повідомлення"
-            onClick={() => setMessage("")}
-          >
-            <X size={17} />
-          </button>
-        </div>
-      )}
+      <h1 className="m-0 mt-4 font-display text-[28px] font-extrabold">
+        Інкубатор №{incubator.number}
+      </h1>
+      <p className="m-0 mt-1 text-sm text-muted">
+        {incubating && incubator.eggs_amount
+          ? `${eggsLabel(incubator.eggs_amount)} · `
+          : incubator.capacity
+            ? `Місткість ${incubator.capacity} · `
+            : ""}
+        код {incubator.device_code}
+      </p>
 
-      {isIncubating ? (
-        <div className="mb-4 rounded-2xl border border-slate-100 bg-white p-5 shadow-sm">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-600">
-            <Egg size={18} /> Поточна інкубація
-          </div>
-          <div className="mt-3 text-3xl font-bold">
-            {device.current_day != null
-              ? `День ${device.current_day}${device.duration_days != null ? ` / ${device.duration_days}` : ""}`
-              : "Інкубація триває"}
-          </div>
-          <p className="mt-2 text-sm text-slate-500">
-            {device.activated_at
-              ? `Запущено: ${new Date(device.activated_at).toLocaleString("uk-UA")}`
-              : "Дата початку не вказана"}
-          </p>
-          <div className="mt-4 flex items-center justify-between gap-3 text-sm text-slate-500">
-            <span>{device.eggs_amount ?? "—"} яєць</span>
-            <span>{device.instruction_title ?? "Без інструкції"}</span>
-          </div>
-          {device.progress != null && device.duration_days != null ? (
-            <div className="mt-5">
-              <div className="mb-2 flex items-center justify-between text-sm">
-                <span className="font-medium text-slate-600">
-                  Прогрес інкубації
-                </span>
-                <span className="font-semibold text-blue-600">
-                  {device.progress.toFixed(1)}%
-                </span>
+      {incubating ? (
+        <>
+          <section className="mt-5 flex items-center gap-[18px] rounded-3xl bg-white p-5">
+            <DayRing incubator={incubator} />
+            <dl className="m-0 flex flex-col gap-2.5 text-sm">
+              <div>
+                <dt className="text-xs text-muted">Інструкція</dt>
+                <dd className="m-0 font-semibold">
+                  {incubator.instruction_title ?? "—"}
+                </dd>
               </div>
-              <div
-                className="h-2.5 overflow-hidden rounded-full bg-slate-100"
-                role="progressbar"
-                aria-valuenow={device.progress}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              >
-                <div
-                  className="h-full rounded-full bg-blue-600 transition-all"
-                  style={{
-                    width: `${Math.min(100, Math.max(0, device.progress))}%`,
-                  }}
-                />
+              <div>
+                <dt className="text-xs text-muted">Запущено</dt>
+                <dd className="m-0">{fullDate(incubator.activated_at)}</dd>
               </div>
-              <div className="mt-3 flex flex-wrap justify-between gap-2 text-xs text-slate-500">
-                <span>
-                  Завершення:{" "}
-                  {device.estimated_end_at
-                    ? new Date(device.estimated_end_at).toLocaleString("uk-UA")
-                    : "—"}
-                </span>
-                <span>Залишилося: {device.days_remaining ?? "—"} дн.</span>
+              {incubator.estimated_end_at && (
+                <div>
+                  <dt className="text-xs text-muted">Очікуваний вилуп</dt>
+                  <dd className="m-0 font-semibold text-leaf">
+                    {fullDate(incubator.estimated_end_at)}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </section>
+
+          {next && (
+            <div className="mt-3 flex items-center gap-3 rounded-[18px] bg-yolk-soft px-4 py-3.5 text-sm text-yolk-deep">
+              <Clock3 size={22} className="shrink-0 text-yolk-ink" aria-hidden="true" />
+              <div>
+                <b>
+                  {whenLabel(next.at)} · день {next.day}
+                </b>
+                <br />
+                {next.message}
               </div>
             </div>
-          ) : (
-            <p className="mt-3 text-xs text-slate-400">
-              Дані про тривалість інкубації відсутні в API або інструкції.
-            </p>
           )}
-        </div>
+
+          <SectionTitle>Параметри на сьогодні</SectionTitle>
+          <ParametersGrid incubator={incubator} />
+
+          {incubator.steps.length > 0 && (
+            <>
+              <SectionTitle>План інкубації</SectionTitle>
+              <Plan steps={incubator.steps} />
+            </>
+          )}
+        </>
       ) : (
-        <div className="mb-4 rounded-2xl border border-slate-100 bg-white p-6 text-center shadow-sm">
-          {isBroken ? (
-            <AlertCircle size={26} className="mx-auto mb-2 text-red-500" />
-          ) : (
-            <CheckCircle2 size={26} className="mx-auto mb-2 text-emerald-600" />
+        <section className="mt-5 rounded-3xl bg-white p-5 text-center">
+          <p className="m-0 text-sm text-muted">
+            {incubator.state === "broken"
+              ? "Інкубатор позначено як несправний."
+              : "Інкубатор вільний і готовий до закладки."}
+          </p>
+          {incubator.state === "available" && (
+            <Link
+              to={`/incubator/${incubator.id}/start`}
+              className="mt-4 flex h-[52px] items-center justify-center rounded-2xl bg-leaf text-[15px] font-semibold text-white no-underline"
+            >
+              Запустити інкубацію
+            </Link>
           )}
-          <h2 className="font-semibold">
-            {isBroken ? "Інкубатор несправний" : "Інкубатор вільний"}
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            {isBroken
-              ? "Наразі запуск недоступний."
-              : "Можна розпочати нову інкубацію."}
-          </p>
-        </div>
+        </section>
       )}
 
-      <div className="mb-4">
-        <h2 className="mb-3 text-sm font-semibold text-slate-700">
-          Показники інкубатора
-        </h2>
-        {parametersLoading && (
-          <p className="mb-3 text-sm text-slate-500">
-            Завантаження заданих параметрів...
-          </p>
-        )}
-        {parametersError && (
-          <p
-            role="alert"
-            className="mb-3 rounded-xl bg-red-50 p-3 text-sm text-red-700"
-          >
-            Не вдалося завантажити задані параметри: {parametersError}
-          </p>
-        )}
-        <div className="grid grid-cols-2 gap-3">
-          <MetricCard
-            title="Температура"
-            icon={<Thermometer size={20} />}
-            target={temperature}
-            actual={device.actual_temperature ?? null}
-            unit="°C"
-          />
-          <MetricCard
-            title="Вологість"
-            icon={<Droplets size={20} />}
-            target={null}
-            targetLabel={humidityLabel}
-            actual={device.actual_humidity ?? null}
-            unit="%"
-            precision={0}
-            acceptableRange={humidityRange}
-          />
-        </div>
-      </div>
-
-      <div className="mb-4">
-        <h2 className="mb-3 text-sm font-semibold text-slate-700">
-          Параметри догляду
-        </h2>
-        <div className="grid grid-cols-2 gap-3">
-          <ParameterCard
-            icon={<RefreshCw size={18} />}
-            label="Перевертання"
-            value={
-              parameters.turning_interval == null
-                ? "Не задано"
-                : parameters.turning_interval === 0
-                  ? "Вимкнено"
-                  : `Кожні ${parameters.turning_interval} год`
-            }
-          />
-          <ParameterCard
-            icon={<Wind size={18} />}
-            label="Провітрювання"
-            value={
-              parameters.ventilation_count == null
-                ? "Не задано"
-                : parameters.ventilation_count === 0
-                  ? "Вимкнено"
-                  : `${parameters.ventilation_count} разів/добу`
-            }
-          />
-          <ParameterCard
-            icon={<Clock3 size={18} />}
-            label="Тривалість провітрювання"
-            value={
-              parameters.ventilation_duration == null
-                ? "Не задано"
-                : `${parameters.ventilation_duration} хв`
-            }
-          />
-        </div>
-      </div>
-
-      <div className="mb-4 rounded-xl bg-blue-50 p-4 text-sm text-blue-900">
-        Задані параметри беруться з поточного стану інструкції інкубації.
-        Фактичні показники надходять з датчиків або ручного введення, якщо вони
-        підключені.
-      </div>
-
-      <button
-        type="button"
-        onClick={() => navigate(`/incubator/${device.id}/qr`)}
-        className="mb-4 flex w-full items-center justify-center gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 font-semibold text-blue-700"
-      >
-        <QrCode size={20} /> Сформувати QR-код
-      </button>
-
-      {isAvailable && (
+      <div className="mt-5 flex flex-col gap-2.5">
         <button
           type="button"
-          onClick={() => navigate(`/incubator/${device.id}/start`)}
-          className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 font-semibold text-white"
+          onClick={() => void sendQr()}
+          disabled={sending}
+          className="flex h-[52px] items-center justify-center gap-2 rounded-2xl border-[1.5px] border-stroke bg-transparent text-[15px] font-semibold text-ink disabled:opacity-60"
         >
-          <Play size={18} /> Почати інкубацію
+          <Send size={18} aria-hidden="true" />
+          {sending ? "Надсилаємо…" : "Надіслати QR-етикетку в Telegram"}
         </button>
-      )}
-
-      {isIncubating && (
-        <button
-          type="button"
-          disabled
-          title="Потрібно підключити API завершення інкубації"
-          className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 font-semibold text-slate-400"
+        <Link
+          to={`/incubator/${incubator.id}/qr`}
+          className="flex h-11 items-center justify-center gap-2 text-sm font-semibold text-leaf no-underline"
         >
-          Завершити інкубацію
-        </button>
-      )}
-
-      {isAvailable && (
-        <button
-          type="button"
-          disabled
-          title="Потрібно підключити API видалення інкубатора"
-          className="mt-5 flex w-full items-center justify-center gap-2 py-2 text-sm text-red-300"
-        >
-          <Trash2 size={17} /> Видалити інкубатор
-        </button>
-      )}
+          <QrCode size={18} aria-hidden="true" />
+          Переглянути QR-код
+        </Link>
+      </div>
     </div>
   );
 }
