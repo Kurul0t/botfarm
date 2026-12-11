@@ -99,6 +99,9 @@ async def start_incubation(
         await session.rollback()
         raise StartIncubationError(409, "Інкубатор уже зайнятий")
 
+    # Нова інкубація починається без параметрів попередньої
+    await incubator_repository.clear_parameters(session, incubator.id)
+
     try:
         reminders = await build_reminders(
             instruction=script,

@@ -1,4 +1,4 @@
-from sqlalchemy import select,and_,update
+from sqlalchemy import select,and_,update,delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models.incubator import Incubator,IncubatorState,IncubationState
@@ -171,6 +171,22 @@ class IncubatorRepository:
 
         return row[1] or {}
     
+    async def clear_parameters(
+        self,
+        session: AsyncSession,
+        incubator_id: int,
+    ):
+        """Скидає рекомендовані параметри (без commit).
+
+        Параметри належать одній інкубації: при запуску нової
+        і після завершення вони не повинні залишатися від попередньої.
+        """
+        await session.execute(
+            delete(IncubationState).where(
+                IncubationState.incubator_id == incubator_id
+            )
+        )
+
     async def change_incubators_info(
         self,
         session: AsyncSession,
@@ -178,6 +194,21 @@ class IncubatorRepository:
         number: int,
         info: dict
     ):
+        # Зміна стану (запуск або завершення) = нова інкубація
+        # або її кінець: параметри попередньої більше не актуальні.
+        if "state" in info:
+            incubator_id = (
+                await session.execute(
+                    select(Incubator.id).where(
+                        Incubator.company_id == company_id,
+                        Incubator.number == number,
+                    )
+                )
+            ).scalar_one_or_none()
+
+            if incubator_id is not None:
+                await self.clear_parameters(session, incubator_id)
+
         await session.execute(
             update(Incubator)
             .where(

@@ -182,8 +182,6 @@ def create_incubation_router() -> Router:
             await callback.answer()
             return
 
-        # Зберігаємо в БД; цикл нагадувань підхопить їх сам
-        await app_state.reminder_manager.add_reminders(reminder_list)
         
         # 2. Оновлюємо стан інкубатора в БД
         await app_state.incubator_service.update_incubators_info(
@@ -196,6 +194,10 @@ def create_incubation_router() -> Router:
                 "activated_at": datetime.now(tz=UA_TZ),
             },
         )
+
+        # Нагадування — ПІСЛЯ оновлення інкубатора: запуск скидає старі
+        # параметри, і день 0 має застосуватися вже після цього скидання.
+        await app_state.reminder_manager.add_reminders(reminder_list)
         
         # 3. МИТТЄВО НАДСИЛАЄМО ВІДПОВІДЬ КОРИСТУВАЧУ (щоб бот не зависать)
         duration_days = instruction.get("duration_days")
