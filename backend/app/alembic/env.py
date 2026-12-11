@@ -19,7 +19,9 @@ load_dotenv(BASE_DIR / ".env")
 
 config = context.config
 
-database_url = os.getenv("DATABASE_URL")
+db_var = context.get_x_argument(as_dictionary=True).get("db", "DATABASE_URL")
+database_url = os.getenv(db_var)
+print(f"Alembic -> {db_var}: {database_url.split('@')[-1] if database_url else '-'}")
 
 if not database_url:
     raise RuntimeError("DATABASE_URL not found")
