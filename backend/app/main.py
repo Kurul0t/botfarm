@@ -9,6 +9,9 @@ from telegram.manager.reminder_manager import ReminderManager
 from telegram.manager.bot_loader import BotLoader
 import core.app_state as app_state
 
+# Реєструє всі команди для відкладеного виконання
+import services.command.handlers  # noqa: F401
+
 
 from api.v1.api import api_router
 
@@ -53,10 +56,12 @@ async def main():
 
     await app_state.bot_manager.start()
     await bot_loader.load_saved_bots()
-    await asyncio.gather(
-        app_state.reminder_manager.start(),
-        run_fastapi()
-    )
+
+    # Один запуск нагадувальника. Після старту він одразу
+    # обробить нагадування, пропущені поки сервер не працював.
+    await app_state.reminder_manager.start()
+
+    await run_fastapi()
 
 
 if __name__ == "__main__":

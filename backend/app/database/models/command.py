@@ -10,5 +10,5 @@ class Command(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     function_name: Mapped[str] = mapped_column(nullable=False)
-    arguments: Mapped[list] = mapped_column(JSON, nullable=True, default=list)
+    arguments: Mapped[dict] = mapped_column(JSON, nullable=True, default=dict)
     counter: Mapped[int] = mapped_column(default=1)

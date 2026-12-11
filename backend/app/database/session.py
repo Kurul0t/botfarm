@@ -16,7 +16,8 @@ if not DATABASE_URL:
 
 engine = create_async_engine(
     DATABASE_URL,
-    echo=True,
+    # SQL-логи вмикаються лише явно: SQL_ECHO=1
+    echo=os.getenv("SQL_ECHO") == "1",
     pool_pre_ping=True,
 )
 

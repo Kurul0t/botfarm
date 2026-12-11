@@ -1,132 +1,183 @@
+"""
+Менеджер нагадувань.
+
+Джерело правди — таблиця reminders у БД, а не купа в пам'яті:
+- нагадування не губляться після перезапуску;
+- пропущені (поки сервер лежав) — виконуються після старту, а не видаляються;
+- нове нагадування не потребує перезапуску циклу — достатньо wake().
+"""
 
 import asyncio
-import heapq
-from datetime import datetime
-from database.session import SessionLocal
-from database.models.reminder import Reminder
-
-from services.sender import remind_send
-from repositories.reminder_repository import ReminderRepository
-from zoneinfo import ZoneInfo
 import logging
-UA_TZ = ZoneInfo("Europe/Kyiv")
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
-logging.basicConfig(level=logging.INFO)
+from database.models.reminder import Reminder, ReminderStatus
+from database.session import SessionLocal
+from repositories.reminder_repository import ReminderRepository
+from services.sender import remind_send
+
 logger = logging.getLogger(__name__)
-        
+
+KYIV_TZ = ZoneInfo("Europe/Kyiv")
+
+# Як часто перевіряти БД, навіть якщо найближче нагадування нескоро
+POLL_INTERVAL = 60
+
+# Якщо нагадування запізнилося більше ніж на стільки секунд —
+# позначаємо в тексті, що воно пропущене
+LATE_AFTER = 15 * 60
+
+
 class ReminderManager:
+
     def __init__(self, bot_manager):
         self.bot_manager = bot_manager
-        self.task=None
-        self.heap=[]
         self.reminder_repository = ReminderRepository()
-        
+        self.task: asyncio.Task | None = None
+        self._wake = asyncio.Event()
+
+    # ---------------- керування циклом ----------------
+
     async def start(self):
-        
-        await self.get_all_reminders()
-        self.task = asyncio.create_task(self.reminder_loop())
-        
+        """Запускає цикл. Повторний виклик нічого не робить."""
+        if self.task is not None and not self.task.done():
+            logger.warning("ReminderManager вже запущений")
+            return
+
+        self.task = asyncio.create_task(self._loop(), name="reminder-loop")
+        logger.info("Нагадувальник запущено")
+
+    async def stop(self):
+        if self.task is None:
+            return
+
+        self.task.cancel()
+
+        try:
+            await self.task
+        except asyncio.CancelledError:
+            pass
+
+        self.task = None
+
+    def wake(self):
+        """Змушує цикл негайно перевірити БД."""
+        self._wake.set()
+
     async def restart(self):
-        if self.task is not None:
-            self.task.cancel()
+        # Залишено для сумісності: перезапуск більше не потрібен
+        self.wake()
+
+    # ---------------- додавання ----------------
+
+    async def add_reminders(self, reminders: list[dict]):
+        """Зберігає нагадування в БД (dict-и з build_reminders)."""
+        if not reminders:
+            return
+
+        objects = [
+            Reminder(
+                send_at=item["send_at"],
+                user_id=item["user_id"],
+                bot_id=item["bot_id"],
+                text=item["text"],
+                command_ids=list(item.get("command_ids") or []),
+                status=ReminderStatus.PENDING.value,
+            )
+            for item in reminders
+        ]
+
+        async with SessionLocal() as session:
+            await self.reminder_repository.create_many(session, objects)
+
+        self.wake()
+
+    async def add_reminder(self, reminder: dict):
+        await self.add_reminders([reminder])
+
+    # ---------------- цикл ----------------
+
+    async def _loop(self):
+        while True:
+            try:
+                await self.process_due()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Цикл не повинен падати ніколи
+                logger.exception("Помилка в циклі нагадувань")
 
             try:
-                await self.task
-            except asyncio.CancelledError:
+                timeout = await self._seconds_until_next()
+            except Exception:
+                logger.exception("Не вдалося визначити наступне нагадування")
+                timeout = POLL_INTERVAL
+
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=timeout)
+            except asyncio.TimeoutError:
                 pass
-        print("Перезагрузка нагадувальника")
-        self.task = asyncio.create_task(self.reminder_loop())
-        
-    async def reminder_loop(self):
-        print("Запуск нагадувальника")
-        heap=self.heap
-        try:
-            while heap:
-                    target=heap[0][0]
-                    if target.tzinfo is None:
-                        target = target.replace(tzinfo=UA_TZ)
-                    
-                    now = datetime.now(UA_TZ)
-                    logger.info(f"now: {now}, target: {target}, heap: {heap}")
-                    sleep_time = max(0, (target - now).total_seconds())
-                    await asyncio.sleep(sleep_time)
-                    
-                    now = datetime.now(UA_TZ)
-            
-                    # 4. Вигрібаємо з купи ВСІ нагадування, час яких НАСТАВ
-                    while heap:
-                        reminder_time = heap[0][0]
-                        if reminder_time.tzinfo is None:
-                            reminder_time = reminder_time.replace(tzinfo=UA_TZ)
-                        
-                        # Тепер порівнюємо Київський час із Київським часом
-                        if reminder_time <= now:
-                            reminder = heapq.heappop(heap)
-                            logger.info(f"Нагадування: {reminder[3]} (ID: {reminder[1]}, BOT_ID: {reminder[2]})")
-                            
-                            # Надсилаємо в бот
-                            await remind_send.send_message(self.bot_manager, reminder)
-                        else:
-                            # Якщо найближче нагадування ще в майбутньому — виходимо з внутрішнього циклу
-                            break
-            
-        except asyncio.CancelledError:
-            print("Зупинка нагадувальника")
-            raise
-    async def add_reminder(
-        self,
-        reminder:tuple,
-    ):
-        print(reminder)
-        reminder = Reminder(
-            datetime=reminder[0],
-            user_id=reminder[1],
-            bot_id=reminder[2],
-            text=reminder[3],
-            command = reminder[4],
-        )
 
-        async with SessionLocal() as session:
-            await self.reminder_repository.create(
-                session=session,
-                reminder=reminder,
-            )
-            await session.commit()
+            self._wake.clear()
 
-        heapq.heappush(
-            self.heap,
-            (
-                reminder.datetime,
-                reminder.user_id,
-                reminder.bot_id,
-                reminder.text,
-                reminder.command,
-            ),
-        )
-    async def get_all_reminders(self):
+    async def _seconds_until_next(self) -> float:
         async with SessionLocal() as session:
-            reminders = await self.reminder_repository.get_all(session=session)
-            print("REMINDERS FROM DB:", reminders)
-            print("COUNT:", len(reminders))
-            missed_rem=[]
-            for reminder in reminders:
-                if reminder.datetime >= datetime.now():
-                    print(reminder)
-                    heapq.heappush(
-                        self.heap,
-                        (
-                            reminder.datetime,
-                            reminder.user_id,
-                            reminder.bot_id,
-                            reminder.text,
-                            reminder.command,
-                        )
+            next_at = await self.reminder_repository.next_send_at(session)
+
+        if next_at is None:
+            return POLL_INTERVAL
+
+        delay = (next_at - datetime.now(timezone.utc)).total_seconds()
+        return min(POLL_INTERVAL, max(0.0, delay))
+
+    async def process_due(self) -> int:
+        """Обробляє всі нагадування, час яких настав. Повертає їх кількість."""
+        processed = 0
+
+        while True:
+            async with SessionLocal() as session:
+                now = datetime.now(timezone.utc)
+
+                reminder = await self.reminder_repository.claim_next_due(
+                    session,
+                    now,
+                )
+
+                if reminder is None:
+                    return processed
+
+                text = reminder.text
+                late = (now - reminder.send_at).total_seconds()
+
+                if late > LATE_AFTER:
+                    planned = reminder.send_at.astimezone(KYIV_TZ)
+                    text = (
+                        f"⏰ Пропущене нагадування "
+                        f"(мало надійти {planned:%d.%m %H:%M})\n\n{text}"
                     )
-                else:
-                    missed_rem.append(reminder.id)
-                    
-            await self.reminder_repository.delete_(session = session, list_ = missed_rem)
-    
-    
-                
-        
+
+                logger.info(
+                    "Нагадування %s -> користувач %s, бот %s",
+                    reminder.id, reminder.user_id, reminder.bot_id,
+                )
+
+                errors = await remind_send.deliver_reminder(
+                    self.bot_manager,
+                    reminder,
+                    text,
+                )
+
+                # Повторно не виконуємо: команди могли вже частково
+                # спрацювати. Помилки видно в полі error і в повідомленні адміну.
+                reminder.attempts += 1
+                reminder.sent_at = datetime.now(timezone.utc)
+                reminder.status = (
+                    ReminderStatus.FAILED.value
+                    if errors
+                    else ReminderStatus.SENT.value
+                )
+                reminder.error = "\n".join(errors) or None
+
+                await session.commit()
+                processed += 1

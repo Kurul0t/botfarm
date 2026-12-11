@@ -10,7 +10,6 @@ from telegram.main_bot.router import main_router
 from telegram.client_bot.router import create_client_router
 from services.client.mini_app import setup_mini_app
 
-import core.app_state as app_state
 
 
 load_dotenv()
@@ -38,7 +37,7 @@ class BotManager:
     async def start(self):
         self.main_dp.include_router(main_router)
 
-        await app_state.reminder_manager.start()
+        # Нагадувальник запускається в main.py (рівно один раз)
 
         self.tasks[0] = asyncio.create_task(
             self.main_dp.start_polling(self.main_bot)

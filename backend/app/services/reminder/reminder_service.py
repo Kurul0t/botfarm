@@ -1,69 +1,68 @@
+"""
+Побудова нагадувань з інструкції інкубації.
 
- 
-from datetime import datetime, timedelta
-from core import app_state
-
+Формат інструкції (instructions.script):
 
 {
   "version": 1,
   "duration_days": 5,
   "steps": [
-    {
-      "day": 0,
-      "message": "Розпочато інкубацію. Встановіть початкові параметри.",
-      "parameters": {
-        "temperature": 37.8,
-        "humidity": {
-          "min": 55,
-          "max": 65
-        },
-        "turning_interval": 4
-      }
-    },
-    {
-      "day": 1,
-      "message": "Перевірте температуру та вологість.",
-      "parameters": {}
-    },
-    {
-      "day": 2,
-      "message": "Змініть температуру інкубації.",
-      "parameters": {
-        "temperature": 37.6
-      }
-    },
-    {
-      "day": 3,
-      "message": "Почніть провітрювання інкубатора.",
-      "parameters": {
-        "ventilation_count": 2,
-        "ventilation_duration": 10
-      }
-    },
-    {
-      "day": 5,
-      "message": "Тестову інкубацію завершено.",
-      "parameters": {},
-      "finish": True
-    }
+    {"day": 0, "message": "Розпочато інкубацію.",
+     "parameters": {"temperature": 37.8, "humidity": {"min": 55, "max": 65}}},
+    {"day": 2, "message": "Змініть температуру.", "parameters": {"temperature": 37.6}},
+    {"day": 5, "message": "Інкубацію завершено.", "finish": true}
   ]
 }
+"""
+
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from core import app_state
+
+KYIV_TZ = ZoneInfo("Europe/Kyiv")
+
+# О котрій годині (за Києвом) надсилати щоденні нагадування
+REMINDER_TIME = time(hour=6, minute=0)
 
 
+def _send_at(start_day: date, day: int, now: datetime) -> datetime:
+    """Час нагадування в UTC: день `day` від старту, 06:00 за Києвом."""
+    local = datetime.combine(
+        start_day + timedelta(days=day),
+        REMINDER_TIME,
+        tzinfo=KYIV_TZ,
+    )
 
-async def pererobka(instruction, user_id, bot_id, number):
+    # Якщо нагадування дня 0 вже "минуло" (запуск після 06:00) —
+    # надсилаємо одразу, а не як пропущене.
+    if local < now:
+        local = now
+
+    return local.astimezone(timezone.utc)
+
+
+async def build_reminders(
+    instruction: dict,
+    user_id: int,
+    bot_id: int,
+    number: int,
+    start: datetime | None = None,
+) -> list[dict]:
+    """Створює команди для кожного кроку і повертає список нагадувань.
+
+    Кожне нагадування — dict з ключами:
+    send_at (UTC), user_id, bot_id, text, command_ids.
+    """
+    now = datetime.now(KYIV_TZ)
+    start_day = (start or now).astimezone(KYIV_TZ).date()
+
     reminders = []
 
-    for i, step in enumerate(instruction["steps"]):
-        day = step["day"]
+    for step in instruction["steps"]:
+        day = int(step["day"])
         message = step["message"]
-        parameters = step.get("parameters", {})
-
-        # Твоя поточна формула часу — без змін
-        date = datetime.now() + timedelta(days=day)
-        target = datetime.combine(
-            date, datetime.min.time()
-        ).replace(hour=6, minute=0)
+        parameters = step.get("parameters") or {}
 
         text = (
             f"Система нагадування\n"
@@ -71,52 +70,43 @@ async def pererobka(instruction, user_id, bot_id, number):
             f"Сьогодні {day} день, {message}"
         )
 
-        commands = []
+        command_ids: list[int] = []
 
-        # 1. Команда оновлення параметрів
+        # 1. Оновлення рекомендованих параметрів
         if parameters:
-            command_id = await app_state.command_service.create_command(
-                function_name="app_state.incubator_service.update_parameters",
-                arguments={
-                    "bot_id": bot_id,
-                    "number": number,
-                    "parameters": parameters
-                },
-                counter=1
+            command_ids.append(
+                await app_state.command_service.create_command(
+                    function_name="incubator.update_parameters",
+                    arguments={
+                        "bot_id": bot_id,
+                        "number": number,
+                        "parameters": parameters,
+                    },
+                )
             )
 
-            commands.append(command_id)
-
-        # 2. Команда завершення інкубації
+        # 2. Завершення інкубації
         if step.get("finish", False):
-            command_id = await app_state.command_service.create_command(
-                function_name="app_state.incubator_service.update_state",
-                arguments={
-                    "bot_id": bot_id,
-                    "number": number,
-                    "incubators_info":{
-                                    "state": "available",
-                                    "eggs_amount": int(0),
-                                    
-                                },
-                },
-                counter=1
+            command_ids.append(
+                await app_state.command_service.create_command(
+                    function_name="incubator.finish",
+                    arguments={
+                        "bot_id": bot_id,
+                        "number": number,
+                    },
+                )
             )
 
-            commands.append(command_id)
-
-        command = "".join(
-            f"[{command_id}]" for command_id in commands
-        )
-
-        reminders.append((
-            target,
-            user_id,
-            bot_id,
-            text,
-            command
-        ))
+        reminders.append({
+            "send_at": _send_at(start_day, day, now),
+            "user_id": user_id,
+            "bot_id": bot_id,
+            "text": text,
+            "command_ids": command_ids,
+        })
 
     return reminders
 
 
+# Стара назва — для сумісності з наявними імпортами
+pererobka = build_reminders

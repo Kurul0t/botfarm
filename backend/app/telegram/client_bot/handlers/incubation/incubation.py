@@ -4,7 +4,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from core import app_state
 import json
-from services.reminder.reminder_service import pererobka
+from services.reminder.reminder_service import build_reminders
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -165,15 +165,25 @@ def create_incubation_router() -> Router:
             )
             return
 
-        reminder_list = await pererobka(
-            instruction=instruction,
-            user_id=user_id,
-            bot_id=bot_id,
-            number=number_of_incubator,
-        )
-        for reminder in reminder_list:
-            await app_state.reminder_manager.add_reminder(reminder)
-        await app_state.reminder_manager.restart()
+        try:
+            reminder_list = await build_reminders(
+                instruction=instruction,
+                user_id=user_id,
+                bot_id=bot_id,
+                number=number_of_incubator,
+            )
+        except (KeyError, TypeError, ValueError) as e:
+            # Помилка в інструкції або в аргументах команди —
+            # виявляємо одразу, до запуску інкубатора
+            logger.error(f"Некоректна інструкція {instruction_id}: {e}")
+            await callback.message.answer(
+                "❌ Інструкція містить помилку. Зверніться до адміністратора."
+            )
+            await callback.answer()
+            return
+
+        # Зберігаємо в БД; цикл нагадувань підхопить їх сам
+        await app_state.reminder_manager.add_reminders(reminder_list)
         
         # 2. Оновлюємо стан інкубатора в БД
         await app_state.incubator_service.update_incubators_info(
@@ -188,7 +198,10 @@ def create_incubation_router() -> Router:
         )
         
         # 3. МИТТЄВО НАДСИЛАЄМО ВІДПОВІДЬ КОРИСТУВАЧУ (щоб бот не зависать)
-        plus_17 = (datetime.now() + timedelta(days=17)).strftime("%d.%m.%Y")
+        duration_days = instruction.get("duration_days")
+        if not isinstance(duration_days, int) or duration_days <= 0:
+            duration_days = 17
+        plus_17 = (datetime.now(tz=UA_TZ) + timedelta(days=duration_days)).strftime("%d.%m.%Y")
         await callback.message.answer(
             f"✅ Інкубатор №{number_of_incubator} запущено успішно\n\n"
             f"Інструкція: \"{instruction_title}\"\n"
@@ -201,7 +214,7 @@ def create_incubation_router() -> Router:
         # 4. БЕЗПЕЧНИЙ ЗАПИС В GOOGLE SHEETS (Якщо впаде тут — повідомлення користувач все одно отримає)
         
         sheet = await app_state.google_sheet_service.write(bot_id)
-        today_str = datetime.now().strftime("%d.%m.%Y")
+        today_str = datetime.now(tz=UA_TZ).strftime("%d.%m.%Y")
         print(f"АРКУШІ: {sheet.worksheets()}")
         
         for index, worksheet in enumerate(sheet.worksheets()):
